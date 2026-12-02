@@ -190,6 +190,56 @@ function thumbAlts(g) {
     .map((x) => x.url);
 }
 
+// ---------- Жижиг зургийн санах ой ----------
+// Амжилттай ачаалсан видеоны зургийг (жижиг JPEG) chrome.storage.session-д хадгална. Popup-ыг
+// дахин нээх, ⟳ дарах, татаж байх үед ч сүлжээнээс хамааралгүй шууд гарна.
+const thumbMem = new Map();
+const thumbKey = (it) => `th:${it.gvid || String(it.url).split('?')[0]}`;
+const thumbCacheReady = (async () => {
+  try {
+    const all = await chrome.storage.session.get(null);
+    Object.keys(all).forEach((k) => { if (k.startsWith('th:')) thumbMem.set(k, all[k]); });
+  } catch (e) { /* ignore */ }
+})();
+function saveThumb(key, val) {
+  val.t = Date.now();
+  thumbMem.set(key, val);
+  chrome.storage.session.set({ [key]: val }).catch(() => {});
+  if (thumbMem.size > 300) {
+    const old = [...thumbMem.entries()].sort((a, b) => (a[1].t || 0) - (b[1].t || 0)).slice(0, 60).map((e) => e[0]);
+    old.forEach((k) => thumbMem.delete(k));
+    chrome.storage.session.remove(old).catch(() => {});
+  }
+}
+// Жагсаалтын эхнээс нэг нэгээр нь ачаална: нэг нь гармагц (эсвэл бүтэлгүйтвэл) бага зэрэг
+// амсхийгээд дараагийнхыг эхлүүлнэ. Ингэснээр татаж буй файлтай сүлжээгээр өрсөлдөхгүй.
+// Бүтэлгүйтсэн нь дахин оролдохдоо дарааллын төгсгөлд очно; хулгана аваачсан нь түрүүлнэ.
+const THUMB_MAX = 1;
+const THUMB_GAP = 400; // мс, нэг зураг гарсны дараа амсхийх хугацаа
+let thumbActive = 0;
+const thumbWaiters = [];
+function thumbSlot(urgent) {
+  return new Promise((resolve) => {
+    const grant = () => {
+      thumbActive++;
+      let done = false;
+      resolve(() => {
+        if (done) return;
+        done = true;
+        setTimeout(() => {
+          thumbActive--;
+          const next = thumbWaiters.shift();
+          if (next) next();
+        }, THUMB_GAP);
+      });
+    };
+    if (thumbActive < THUMB_MAX) grant(); else if (urgent) thumbWaiters.unshift(grant); else thumbWaiters.push(grant);
+  });
+}
+chrome.downloads.onChanged.addListener((d) => {
+  if (d.state && d.state.current !== 'in_progress') document.dispatchEvent(new Event('amg-thumb-retry'));
+});
+
 // Видеоны жижиг зураг: эхний хэсгийг нь харуулна, хулгана аваачихад дуугүй тоглоно
 function makeThumb(it, alts) {
   const box = document.createElement('div');
@@ -208,36 +258,124 @@ function makeThumb(it, alts) {
     return box;
   }
   if (it.kind !== 'video') { box.textContent = '🎬'; box.classList.add('ph'); return box; }
+  const key = thumbKey(it);
   const v = document.createElement('video');
   v.muted = true;
   v.playsInline = true;
   v.preload = 'metadata';
-  // Ачаалагдахгүй бол (сүлжээ түр тасарсан, кодек гэх мэт) бусад чанарын холбоосыг, дараа нь
-  // эхнийхийг 2 секундын дараа дахин оролдоно.
-  const cands = [it.url].concat((alts || []).filter((u) => u && u !== it.url)).slice(0, 4);
-  let ci = 0;
-  let retried = false;
-  v.src = `${cands[0]}#t=0.5`;
   const dur = document.createElement('span');
   dur.className = 'dur';
   if (it.duration) dur.textContent = fmtDur(it.duration);
+  const st = document.createElement('span');
+  st.className = 'st';
+  // Ачаалагдахгүй бол (татаж байх үеийн ачаалал, сүлжээ түр тасрах, кодек гэх мэт) бусад чанарын
+  // холбоосыг оролдоод, дараа нь ахин ахин (2с, 4с … 30с) оролдоно. Хэзээ ч бүр мөсөн бууж өгөхгүй.
+  const cands = [it.url].concat((alts || []).filter((u) => u && u !== it.url)).slice(0, 4);
+  let ci = 0;
+  let tries = 0;
+  let cors = true; // canvas-аар зургийг хадгалахын тулд эхлээд CORS горимоор оролдоно
+  let loaded = false;
+  let started = false;
+  let hasPoster = false;
+  let captured = false;
+  let watchdog = null;
+  let retryT = null;
+  let release = null;
+  let pending = false; // ачаалах ээлж хүлээж байна
+
+  const setWait = (on) => {
+    box.classList.toggle('wait', on && !hasPoster);
+    st.textContent = on && !hasPoster ? '⏳' : '';
+  };
+  const applyCache = (c) => {
+    if (!c || !c.img) return;
+    hasPoster = true;
+    v.poster = c.img;
+    if (c.wide != null) box.classList.toggle('wide', !!c.wide);
+    if (!dur.textContent && c.dur) dur.textContent = fmtDur(c.dur);
+    setWait(false);
+  };
+  const stop = () => {
+    clearTimeout(watchdog);
+    if (release) { release(); release = null; }
+  };
+  const load = async (urgent) => {
+    clearTimeout(retryT);
+    if (loaded || pending || (!box.isConnected && started)) return;
+    started = true;
+    stop();
+    pending = true;
+    release = await thumbSlot(urgent === true);
+    pending = false;
+    if (loaded || !box.isConnected) { stop(); return; }
+    if (cors) v.crossOrigin = 'anonymous'; else v.removeAttribute('crossorigin');
+    v.src = `${cands[ci]}#t=0.5`;
+    // Татаж байх үед хүсэлт хариугүй удаан "гацах" тохиолдолд error гарахгүй тул өөрөө хугацаа тавина
+    arm();
+  };
+  // 15 секунд ямар ч өгөгдөл ирэхгүй бол гацсан гэж үзнэ (удаан ч гэсэн ирж байвал хүлээнэ)
+  function arm() {
+    clearTimeout(watchdog);
+    watchdog = setTimeout(() => fail(), 15000);
+  }
+  const fail = () => {
+    if (loaded) return;
+    stop();
+    if (!box.isConnected) return;
+    if (cors && ci === 0 && tries === 0) { cors = false; load(); return; }
+    if (ci + 1 < cands.length) { ci++; load(); return; }
+    ci = 0;
+    tries++;
+    setWait(true);
+    if (tries >= 4 && !hasPoster) {
+      box.title = 'Урьдчилан харах зураг ачаалагдахгүй байна (татаж байгаа тул сүлжээ ачаалалтай байж магадгүй). Дахин оролдож байна… Татахад нөлөөлөхгүй.';
+    }
+    retryT = setTimeout(load, Math.min(30000, 2000 * 2 ** (tries - 1)));
+  };
+  const capture = () => {
+    if (captured || !v.videoWidth) return;
+    captured = true;
+    try {
+      const w = 192;
+      const h = Math.max(1, Math.round((w * v.videoHeight) / v.videoWidth));
+      const c = document.createElement('canvas');
+      c.width = w;
+      c.height = h;
+      c.getContext('2d').drawImage(v, 0, 0, w, h);
+      const img = c.toDataURL('image/jpeg', 0.72);
+      const d = isFinite(v.duration) ? v.duration : it.duration;
+      saveThumb(key, { img, wide: v.videoWidth > v.videoHeight, dur: d || 0 });
+      hasPoster = true;
+      v.poster = img;
+    } catch (e) { /* CORS-гүй бол хадгалж чадахгүй, харуулахад л нөлөөгүй */ }
+  };
+
   v.addEventListener('loadedmetadata', () => {
     if (!dur.textContent && isFinite(v.duration)) dur.textContent = fmtDur(v.duration);
     box.classList.toggle('wide', v.videoWidth > v.videoHeight);
   });
-  v.addEventListener('error', () => {
-    if (ci + 1 < cands.length) { ci++; v.src = `${cands[ci]}#t=0.5`; return; }
-    if (!retried) {
-      retried = true;
-      ci = 0;
-      setTimeout(() => { v.src = `${cands[0]}#t=0.5`; }, 2000);
-      return;
-    }
-    box.textContent = '🎬';
-    box.classList.add('ph');
-    box.title = 'Урьдчилан харах зураг ачаалагдсангүй (сүлжээ эсвэл холбоосны хугацаа). Татахад нөлөөлөхгүй байж болно.';
+  v.addEventListener('loadeddata', () => {
+    loaded = true;
+    stop();
+    setWait(false);
+    box.title = 'Хулгана аваачихад урьдчилан харна. Дарахад шинэ цонхонд дуутай тоглоно';
+    capture();
+    if (box.matches(':hover')) v.play().catch(() => {});
   });
-  box.addEventListener('mouseenter', () => { v.play().catch(() => {}); });
+  v.addEventListener('seeked', capture);
+  v.addEventListener('progress', () => { if (release && !loaded) arm(); });
+  v.addEventListener('error', () => { if (v.getAttribute('src')) fail(); });
+  // Татаж дуусахад сүлжээ чөлөөлөгдөнө: ачаалагдаагүй зургуудыг шууд дахин оролдоно
+  const onRetry = () => {
+    if (!box.isConnected) { document.removeEventListener('amg-thumb-retry', onRetry); stop(); return; }
+    if (!loaded && started && !release && !pending) { tries = 0; ci = 0; load(); }
+  };
+  document.addEventListener('amg-thumb-retry', onRetry);
+
+  box.addEventListener('mouseenter', () => {
+    if (!loaded && !release && !pending) { tries = 0; ci = 0; load(true); }
+    v.play().catch(() => {});
+  });
   box.addEventListener('mouseleave', () => { v.pause(); });
   // Зураг дээр дарахад шинэ цонхонд дуутай тоглуулна
   const play = document.createElement('span');
@@ -248,7 +386,19 @@ function makeThumb(it, alts) {
     openPlayer(it, v.videoWidth, v.videoHeight);
   });
   box.title = 'Хулгана аваачихад урьдчилан харна. Дарахад шинэ цонхонд дуутай тоглоно';
-  box.append(v, play, dur);
+  box.append(v, st, play, dur);
+  // Өмнө нь харуулсан зураг санах ойд байвал шууд харуулна. Тэгвэл сүлжээ ачаалалтай үед
+  // видеог дахин ачаалахгүй, хулгана аваачихад л ачаална.
+  const cached = thumbMem.get(key);
+  if (cached) applyCache(cached);
+  else {
+    setWait(true);
+    thumbCacheReady.then(() => {
+      const c = thumbMem.get(key);
+      if (c) applyCache(c);
+      if (!hasPoster) load();
+    });
+  }
   return box;
 }
 
@@ -296,7 +446,10 @@ function variantRow(i) {
 
 function render() {
   const ul = $('list');
+  // Хуучин жижиг видеонуудын ачааллыг зогсооно (сүлжээг дэмий эзлэхгүй)
+  ul.querySelectorAll('video').forEach((v) => { v.removeAttribute('src'); v.load(); });
   ul.innerHTML = '';
+  document.dispatchEvent(new Event('amg-thumb-retry')); // салгагдсан зургуудын ээлжийг чөлөөлнө
   buildGroups();
   if (!items.length) {
     ul.innerHTML = '<li class="empty">Медиа олдсонгүй.<br><span class="small">Видеог нэг удаа тоглуулаад ⟳ дарж дахин хайгаарай.</span></li>';
