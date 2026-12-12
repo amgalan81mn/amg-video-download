@@ -1,0 +1,64 @@
+name: Release
+
+# Builds a versioned zip of the extension and attaches it to a GitHub Release
+# whenever a version tag such as v1.7.3 is pushed.
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Read version
+        id: version
+        run: |
+          VERSION=$(jq -r .version manifest.json)
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Manifest version: $VERSION"
+          if [ "$GITHUB_REF_TYPE" = "tag" ] && [ "$GITHUB_REF_NAME" != "v$VERSION" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match manifest.json version $VERSION (expected v$VERSION)"
+            exit 1
+          fi
+
+      - name: Build zip
+        id: zip
+        run: |
+          NAME="amg-video-download"
+          ZIP="Amg-Video-Download-${{ steps.version.outputs.version }}.zip"
+          mkdir -p dist
+          # Only files tracked in git, minus repo-only files Chrome does not need.
+          git archive --format=tar --prefix="$NAME/" HEAD | tar -x -C dist
+          rm -rf "dist/$NAME/.github" "dist/$NAME/.gitignore"
+          find "dist/$NAME" -name '*.md' -delete
+          test -f "dist/$NAME/manifest.json"
+          (cd dist && zip -r -X "$ZIP" "$NAME")
+          unzip -l "dist/$ZIP"
+          echo "file=dist/$ZIP" >> "$GITHUB_OUTPUT"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Amg-Video-Download-${{ steps.version.outputs.version }}
+          path: ${{ steps.zip.outputs.file }}
+
+      - name: Publish GitHub Release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          FILE: ${{ steps.zip.outputs.file }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$FILE" --clobber
+          else
+            gh release create "$TAG" "$FILE" --title "Amg-Video-Download $TAG" --generate-notes
+          fi

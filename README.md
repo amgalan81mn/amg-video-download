@@ -3,11 +3,25 @@
 Вэб дээрх видео, аудиог **MP4 (эх формат)** эсвэл **MP3** хэлбэрээр татна.
 
 ## Суулгах (2 минут)
-1. `Amg-Video-Download.zip`-ийг (эсвэл GitHub-аас татсан zip-ийг) задлаад `amg-video-download` хавтсыг хадгална (устгаж болохгүй, Chrome тэндээс уншина).
+1. [Releases](https://github.com/amgalan81mn/amg-video-download/releases/latest) хуудаснаас `Amg-Video-Download-X.Y.Z.zip`-ийг татаж задлаад `amg-video-download` хавтсыг хадгална (устгаж болохгүй, Chrome тэндээс уншина).
 2. Chrome-ийн хаягийн мөрөнд `chrome://extensions` гэж бичнэ.
 3. Баруун дээд буланд **Developer mode**-ыг асаана.
 4. **Load unpacked** дараад `amg-video-download` хавтсыг сонгоно.
 5. Пазл (🧩) дүрс дээр дараад Amg-Video-Download-ыг 📌 тогтооно.
+
+## Шинэчлэх
+Шинэ хувилбар гарах бүрт [Releases](https://github.com/amgalan81mn/amg-video-download/releases) хуудсанд `Amg-Video-Download-<хувилбар>.zip` файл хавсаргагдана.
+1. [Releases](https://github.com/amgalan81mn/amg-video-download/releases/latest) хуудаснаас хамгийн сүүлийн `Amg-Video-Download-X.Y.Z.zip`-ийг татна.
+2. Задлаад гарсан `amg-video-download` хавтсаар **хуучин хавтсаа солино** (хуучин хавтсын доторхыг устгаад шинэ файлуудыг хуулна, эсвэл хавтсыг бүхэлд нь дарж бичнэ). Хавтасны байршил өмнөхтэйгээ ижил байх ёстой.
+3. `chrome://extensions` руу ороод Amg-Video-Download дээрх ⟳ (**Reload**) товчийг дарна.
+4. Карт дээрх хувилбарын дугаар шинэчлэгдсэнийг шалгана. Хадгалах хавтас, татсан түүх зэрэг тохиргоо хэвээрээ үлдэнэ.
+
+> Хавтсаа өөр газар хуулсан бол хуучныг нь **Remove** хийгээд шинэ хавтсаа **Load unpacked**-аар дахин нэмнэ. Энэ тохиолдолд тохиргоо шинээр эхэлнэ.
+
+### Шинэ хувилбар гаргах (хөгжүүлэгчид)
+1. `manifest.json` дахь `"version"`-ийг нэмэгдүүлж commit хийнэ (жишээ нь `1.7.4`).
+2. Ижил дугаартай tag тавьж push хийнэ: `git tag v1.7.4 && git push origin v1.7.4`.
+3. GitHub Actions автоматаар zip бэлдэж Release үүсгэнэ. Tag ба `manifest.json`-ийн хувилбар таарахгүй бол алдаа өгч зогсоно.
 
 ## Хэрэглэх
 - **Баруун товч** → *Amg-Video-Download*:
